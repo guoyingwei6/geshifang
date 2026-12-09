@@ -10,8 +10,8 @@ export function preprocessText(text) {
   // Remove zero-width characters
   result = result.replace(/[\u200B-\u200D\uFEFF]/g, '')
 
-  // Remove trailing spaces on each line
-  result = result.replace(/[ \t]+$/gm, '')
+  // Preserve intentional Markdown hard line breaks (2+ trailing spaces) while trimming single trailing spaces/tabs
+  result = result.replace(/[ \t]+$/gm, m => (m.length >= 2 ? '  ' : ''))
 
   // Collapse multiple consecutive empty lines into one
   result = result.replace(/\n{3,}/g, '\n\n')

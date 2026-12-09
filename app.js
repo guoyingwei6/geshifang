@@ -6,7 +6,7 @@ let undoStack = []
 let redoStack = []
 
 /* ===== DOM 引用 ===== */
-const $ = id => document.getElementById(id)
+const $ = id => document.getElementById(id.startsWith('#') ? id.slice(1) : id)
 const input = $('gs-input')
 const preview = $('gs-preview')
 const formatBtn = $('gs-format-btn')
@@ -110,7 +110,7 @@ function exportPDF() {
 
 /* ===== 复制纯文本 ===== */
 function copyPlainText() {
-  const text = preview.textContent
+  const text = preview.innerText || preview.textContent
   if (!text || !text.trim()) { alert('暂无排版结果可复制'); return }
   navigator.clipboard.writeText(text).then(() => {
     const btn = $('gs-text-copy-btn')
@@ -190,7 +190,23 @@ const TEMPLATES_KEY = 'gs_templates'
 const ACTIVE_THEME_KEY = 'gs_article_theme'
 
 function getActiveThemeId() {
-  return localStorage.getItem(ACTIVE_THEME_KEY) || 'classic'
+  const saved = localStorage.getItem(ACTIVE_THEME_KEY)
+  if (saved && BUILT_IN_THEMES[saved]) return saved
+  return 'data-report'
+}
+
+function setSelectValue(sel, val) {
+  if (!sel || val === undefined || val === null) return
+  const opts = Array.from(sel.options || [])
+  if (opts.some(o => o.value === val)) {
+    sel.value = val
+    return
+  }
+  const opt = document.createElement('option')
+  opt.value = val
+  opt.textContent = val
+  sel.appendChild(opt)
+  sel.value = val
 }
 
 function loadTemplates() {
@@ -244,16 +260,19 @@ function applyTemplate(name) {
     if (tpl.indent !== undefined) indentCheckbox.checked = tpl.indent
     if (tpl.headerBg) headerBgPicker.value = tpl.headerBg
     if (tpl.h1Color) h1Color.value = tpl.h1Color
-    if (tpl.h1Size) h1Size.value = tpl.h1Size
+    if (tpl.h1Size) setSelectValue(h1Size, tpl.h1Size)
     if (tpl.h2Color) h2Color.value = tpl.h2Color
-    if (tpl.h2Size) h2Size.value = tpl.h2Size
+    if (tpl.h2Size) setSelectValue(h2Size, tpl.h2Size)
     if (tpl.h3Color) h3Color.value = tpl.h3Color
-    if (tpl.h3Size) h3Size.value = tpl.h3Size
+    if (tpl.h3Size) setSelectValue(h3Size, tpl.h3Size)
     if (tpl.h4Color) h4Color.value = tpl.h4Color
-    if (tpl.h4Size) h4Size.value = tpl.h4Size
-    if (tpl.font && $('gs-font-select')) $('gs-font-select').value = tpl.font
-    if (tpl.spacing && $('gs-p-spacing')) $('gs-p-spacing').value = tpl.spacing
-    headerBgPicker.dispatchEvent(new Event('input'))
+    if (tpl.h4Size) setSelectValue(h4Size, tpl.h4Size)
+    if (tpl.font && $('gs-font-select')) setSelectValue($('gs-font-select'), tpl.font)
+    if (tpl.spacing && $('gs-p-spacing')) setSelectValue($('gs-p-spacing'), tpl.spacing)
+    if ($('gs-template-description')) {
+      $('gs-template-description').textContent = '我的自定义模板'
+    }
+    applyTableHeaderColor()
   } catch (e) { /* ignore */ }
 }
 
@@ -264,14 +283,15 @@ function applyBuiltInTheme(id) {
   localStorage.setItem(ACTIVE_THEME_KEY, id)
   indentCheckbox.checked = d.indent
   headerBgPicker.value = d.headerBg
-  h1Color.value = d.h1Color; h1Size.value = d.h1Size
-  h2Color.value = d.h2Color; h2Size.value = d.h2Size
-  h3Color.value = d.h3Color; h3Size.value = d.h3Size
-  h4Color.value = d.h4Color; h4Size.value = d.h4Size
-  if ($('gs-font-select')) $('gs-font-select').value = d.font
-  if ($('gs-p-spacing') && d.spacing) $('gs-p-spacing').value = d.spacing
+  h1Color.value = d.h1Color; setSelectValue(h1Size, d.h1Size)
+  h2Color.value = d.h2Color; setSelectValue(h2Size, d.h2Size)
+  h3Color.value = d.h3Color; setSelectValue(h3Size, d.h3Size)
+  h4Color.value = d.h4Color; setSelectValue(h4Size, d.h4Size)
+  if ($('gs-font-select')) setSelectValue($('gs-font-select'), d.font)
+  if ($('gs-p-spacing') && d.spacing) setSelectValue($('gs-p-spacing'), d.spacing)
   if ($('gs-template-description')) $('gs-template-description').textContent = theme.description
-  headerBgPicker.dispatchEvent(new Event('input'))
+  if (input.value && !$('gs-line-nums')?.children.length) syncLineNumbers()
+  applyTableHeaderColor()
 }
 
 function deleteTemplate(name) {
@@ -345,9 +365,10 @@ async function applyFormat() {
     }
 
     applyIndent()
-    // 应用字体
+    hydrateFormulaImages(preview)
+    // 应用字体与段落间距
     const fontSel = $('gs-font-select')
-    if (fontSel && fontSel.value) preview.style.fontFamily = fontSel.value
+    if (fontSel && fontSel.value) applyPreviewFont(fontSel.value)
     saveDraft()
   } catch (e) {
     preview.innerHTML = `<p style="color:red;padding:12px;background:#FEE2E2;border-radius:6px;">排版出错：${e.message || e}</p>`
@@ -355,10 +376,37 @@ async function applyFormat() {
   }
 }
 
+function applyFormulaSize(img) {
+  if (!img || !img.naturalWidth) return
+  const scale = parseFloat(img.dataset.gsScale || '2') || 2
+  const w = Math.max(1, Math.round(img.naturalWidth / scale))
+  img.setAttribute('width', String(w))
+  img.style.width = `${w}px`
+  img.style.height = 'auto'
+}
+
+function hydrateFormulaImages(root = preview) {
+  root.querySelectorAll('img[data-gs-formula]').forEach(img => {
+    if (img.complete && img.naturalWidth > 0) {
+      applyFormulaSize(img)
+    } else if (!img.dataset.gsBound) {
+      img.dataset.gsBound = '1'
+      img.addEventListener('load', () => applyFormulaSize(img), { once: true })
+    }
+  })
+}
+
+function applyPreviewFont(fontFamily) {
+  if (!fontFamily) return
+  preview.style.fontFamily = fontFamily
+  const rootSection = preview.querySelector('[data-gs-article-theme]')
+  if (rootSection) rootSection.style.fontFamily = fontFamily
+}
+
 function applyIndent() {
   const enable = indentCheckbox.checked
   preview.querySelectorAll('p').forEach(p => {
-    if (p.dataset.gsCaption === 'true' || p.dataset.gsMeta === 'true' || p.closest('[data-gs-callout], blockquote')) {
+    if (p.dataset.gsCaption === 'true' || p.dataset.gsMeta === 'true' || p.closest('[data-gs-callout], [data-role="callout"], [data-role="blockquote"], blockquote')) {
       p.style.textIndent = '0'
       return
     }
@@ -377,24 +425,40 @@ function getReadableTextColor(hex) {
 }
 
 function applyTableHeaderColor() {
-  const bg = headerBgPicker.value || '#D94A1E'
-  const fg = getReadableTextColor(bg)
+  const theme = BUILT_IN_THEMES[getActiveThemeId()]
+  const chosenBg = (headerBgPicker.value || theme?.defaults?.headerBg || '#D94A1E').trim()
+  const defaultBg = (theme?.defaults?.headerBg || '').toLowerCase()
+  const isNativeThemeDefault = defaultBg && chosenBg.toLowerCase() === defaultBg && theme?.defaults?.headerText
+  const fg = isNativeThemeDefault ? theme.defaults.headerText : getReadableTextColor(chosenBg)
+  const bgToApply = isNativeThemeDefault && theme?.th && /background/i.test(theme.th) ? '' : chosenBg
+
   preview.querySelectorAll('thead').forEach(thead => {
-    thead.style.setProperty('background', bg, 'important')
+    if (bgToApply) {
+      thead.style.setProperty('background', bgToApply, 'important')
+    } else {
+      thead.style.removeProperty('background')
+    }
     thead.style.setProperty('color', fg, 'important')
   })
   preview.querySelectorAll('th').forEach(th => {
-    th.style.setProperty('background', bg, 'important')
+    if (bgToApply) {
+      th.style.setProperty('background', bgToApply, 'important')
+    }
     th.style.setProperty('color', fg, 'important')
   })
 }
 
 function getCopyReadyHtml() {
+  hydrateFormulaImages(preview)
   const clone = preview.cloneNode(true)
-  clone.querySelectorAll('[data-gs-article-theme], [data-gs-caption], [data-gs-meta]').forEach(el => {
+  clone.querySelectorAll('[data-gs-article-theme], [data-gs-caption], [data-gs-meta], [data-gs-callout], [data-gs-formula], [data-gs-scale], [data-gs-bound]').forEach(el => {
     el.removeAttribute('data-gs-article-theme')
     el.removeAttribute('data-gs-caption')
     el.removeAttribute('data-gs-meta')
+    el.removeAttribute('data-gs-callout')
+    el.removeAttribute('data-gs-formula')
+    el.removeAttribute('data-gs-scale')
+    el.removeAttribute('data-gs-bound')
   })
   return clone.innerHTML
 }
@@ -413,6 +477,7 @@ function undoRedoCmd(dir) {
   dst.push(preview.innerHTML)
   preview.innerHTML = src.pop()
   applyIndent()
+  hydrateFormulaImages(preview)
   preview.focus()
 }
 
@@ -574,6 +639,7 @@ function renderHistoryPanel() {
       if (hist[idx]) {
         preview.innerHTML = hist[idx].html
         applyIndent()
+        hydrateFormulaImages(preview)
       }
     })
   })
@@ -670,8 +736,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const latex = prompt('输入 LaTeX 公式（不含 $$）：')
     if (latex) {
       saveSnapshot()
-      const url = `https://latex.codecogs.com/png.image?${encodeURIComponent(latex)}`
-      preview.innerHTML += `<img src="${url}" style="display:inline-block;vertical-align:middle;margin:4px;max-width:100%;" />`
+      const url = `https://latex.codecogs.com/png.image?${encodeURIComponent(`\\dpi{200}\\inline ${latex}`)}`
+      preview.innerHTML += `<img data-gs-formula="inline" data-gs-scale="2" src="${url}" alt="${latex.replace(/"/g, '&quot;')}" style="display:inline-block;vertical-align:middle;margin:4px;max-width:100%;height:auto;" />`
+      hydrateFormulaImages(preview)
     }
   })
 
@@ -741,7 +808,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('gs-copy-btn')?.addEventListener('click', () => {
     const html = getCopyReadyHtml()
     if (!html || !html.trim()) { alert('暂无排版结果可复制'); return }
-    const text = preview.textContent
+    const text = preview.innerText || preview.textContent
     const htmlBlob = new Blob([html], { type: 'text/html' })
     const textBlob = new Blob([text], { type: 'text/plain' })
     navigator.clipboard.write([
@@ -764,12 +831,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 字体选择
   $('gs-font-select')?.addEventListener('change', function () {
-    preview.style.fontFamily = this.value
+    applyPreviewFont(this.value)
   })
 
   // 段间距
   $('gs-p-spacing')?.addEventListener('change', function () {
-    preview.querySelectorAll('p').forEach(p => p.style.marginBottom = this.value)
+    preview.querySelectorAll('p').forEach(p => {
+      if (p.dataset.gsCaption === 'true' || p.closest('[data-gs-callout], [data-role="callout"], [data-role="blockquote"], blockquote')) return
+      p.style.marginBottom = this.value
+    })
   })
 
   // 拖入 .md 文件
@@ -1264,11 +1334,12 @@ input.addEventListener('paste', function (e) {
           const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter(r => r.trim())
           if (rows.length < 2) return
           const cols = rows[0].split('\t').length
+          const sepRow = `|${Array(cols).fill(' ---').join(' |')} |`
           const markdown = rows.map((r, i) => {
-            const cells = r.split('\t')
+            const cells = r.split('\t').map(c => c.trim().replace(/\|/g, '\\|'))
             if (cells.length < cols) cells.push(...Array(cols - cells.length).fill(''))
-            const line = '| ' + cells.join(' | ') + ' |'
-            return i === 1 ? line + '\n' + rows.map((_, j) => '|' + ' ---'.repeat(cols) + ' |').join('\n') : line
+            const line = '| ' + cells.slice(0, cols).join(' | ') + ' |'
+            return i === 0 ? `${line}\n${sepRow}` : line
           }).join('\n')
           input.setRangeText(markdown, input.selectionStart, input.selectionEnd, 'end')
         }
